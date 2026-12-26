@@ -2,7 +2,7 @@
    作用：让页面可被 Edge / Chrome 安装为应用，并在弱网时从缓存打开。
    策略：同源 GET 走「网络优先」，成功就更新缓存，失败回落缓存。 */
 
-const CACHE = 'tushang-zhile-v3';
+const CACHE = 'tushang-zhile-v4';
 const BASE = './';
 const ASSETS = [
   BASE,
