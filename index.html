@@ -602,8 +602,12 @@ function showView(name){
   act.scrollTop=0;
   if(name==='editor'){
     var ta=$('#fContent');
-    requestAnimationFrame(function(){ autoGrow(ta); });
-    setTimeout(function(){ autoGrow(ta); },120);
+    /* 只长高不收缩，量到稳定后再允许收缩（隐藏→显示的瞬间 scrollHeight 可能是旧值） */
+    autoGrow(ta, false);
+    requestAnimationFrame(function(){ autoGrow(ta, false); });
+    setTimeout(function(){ autoGrow(ta, false); },120);
+    setTimeout(function(){ autoGrow(ta, false); },260);
+    setTimeout(function(){ autoGrow(ta, true); },520);
   }
 }
 function goCover(){ flushNow(); showView('cover'); }
@@ -708,7 +712,7 @@ function fillEditor(entry){
   syncChips();
   setPreview(false);
   updateWordCount();
-  autoGrow($('#fContent'));
+  autoGrow($('#fContent'), false);
   setSaved(true);
 }
 
@@ -810,10 +814,11 @@ function inlineMd(t){
     .replace(/(^|[^*])\*([^*\n]+?)\*/g,'$1<em>$2</em>');
 }
 function mdToHtml(src){
-  var text=String(src||'').replace(/\r\n?/g,'\n');
+  var text=String(src||'').replace(/\r\n?/g,'\n').replace(/<br\s*\/?>/gi,'\n');
   if(!text.trim()) return '<p class="md-empty">还没有内容，回到编辑写点什么吧。</p>';
   var lines=text.split('\n'), out=[], buf=[], inUl=false, inOl=false;
-  function flush(){ if(buf.length){ out.push('<p>'+inlineMd(buf.join('<br>'))+'</p>'); buf=[]; } }
+  /* 逐行转义后拼接，避免把 <br> 本身也转义掉（旧版会把它当文字显示出来） */
+  function flush(){ if(buf.length){ out.push('<p>'+buf.map(inlineMd).join('<br>')+'</p>'); buf=[]; } }
   function closeList(){ if(inUl){ out.push('</ul>'); inUl=false; } if(inOl){ out.push('</ol>'); inOl=false; } }
   lines.forEach(function(raw){
     var line=raw.replace(/\s+$/,'');
@@ -841,7 +846,14 @@ function setPreview(on){
   btn.textContent = on ? '编辑' : '预览';
   btn.classList.toggle('on', !!on);
   if(on){ renderPreview(); }
-  else { var ta=$('#fContent'); autoGrow(ta); ta.focus(); }
+  else {
+    var ta=$('#fContent'); autoGrow(ta, false); ta.focus();
+    /* 元素刚由隐藏变显示，第一次量到的 scrollHeight 常偏小，补算几次再允许收缩 */
+    requestAnimationFrame(function(){ autoGrow(ta, false); });
+    setTimeout(function(){ autoGrow(ta, false); }, 120);
+    setTimeout(function(){ autoGrow(ta, false); }, 260);
+    setTimeout(function(){ autoGrow(ta, true); }, 520);
+  }
 }
 /* 选区加粗：再按一次取消 */
 function toggleBold(){
@@ -870,16 +882,47 @@ function toggleBold(){
   ta.dispatchEvent(new Event('input',{bubbles:true}));
   autoGrow(ta);
 }
+/* 在末尾打字时把光标所在行带进可视区（浏览器在“输入框刚好长高”的那一帧不会自己跟） */
+function followCaret(el){
+  if(state.view!=='editor') return;
+  try{ if(el.selectionStart!==el.value.length) return; }catch(e){ return; }
+  var box=el.closest ? el.closest('.view') : null;
+  if(!box) return;
+  var r=el.getBoundingClientRect(), br=box.getBoundingClientRect();
+  var over=r.bottom-br.bottom;                       /* >0 说明输入框底部已超出可视范围 */
+  if(over> -30){
+    var back=box.style.scrollBehavior;
+    box.style.scrollBehavior='auto';
+    box.scrollTop += over + 36;                      /* 留一行余量，别贴边 */
+    box.style.scrollBehavior=back;
+  }
+}
 function updateWordCount(){ $('#wordCount').textContent=stripMd($('#fContent').value).replace(/\s/g,'').length+' 字'; }
+/* 自适应高度：用一个“影子元素”按同样字体宽度排版算高度，
+   不碰真正的输入框，所以既不会在打字时塌陷（滚动跳顶），也不会量到旧值（文字被截断）。 */
+var _mdMirror = null;
+function mirrorHeight(el){
+  if(!_mdMirror){ _mdMirror = document.createElement('div'); document.body.appendChild(_mdMirror); }
+  var cs = getComputedStyle(el), m = _mdMirror.style;
+  m.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;'
+    + 'box-sizing:border-box;white-space:pre-wrap;word-break:break-word;overflow-wrap:break-word;'
+    + 'padding:' + cs.padding + ';border:' + cs.borderWidth + ' solid transparent;'
+    + 'width:' + el.clientWidth + 'px;height:auto;'
+    + 'font-family:' + cs.fontFamily + ';font-size:' + cs.fontSize + ';font-weight:' + cs.fontWeight
+    + ';font-style:' + cs.fontStyle + ';line-height:' + cs.lineHeight
+    + ';letter-spacing:' + cs.letterSpacing + ';text-indent:' + cs.textIndent
+    + ';text-transform:' + cs.textTransform + ';';
+  _mdMirror.textContent = (el.value || '') + '\u200b';   /* 末尾补一个零宽字符，保证最后一行也被算进去 */
+  return Math.ceil(_mdMirror.getBoundingClientRect().height);
+}
 function autoGrow(el){
   if(!el) return;
-  var min=window.innerWidth<=700?300:340;
-  /* 元素处于隐藏视图里时 scrollHeight 不可靠，先标记，等显示后再补算 */
-  if(!el.offsetParent){ el.dataset.needGrow='1'; return; }
+  var min = window.innerWidth <= 700 ? 300 : 340;
+  /* 元素处于隐藏视图里时量不到宽度，先记账，等显示后再补算 */
+  if(!el.offsetParent || !el.clientWidth){ el.dataset.needGrow='1'; return; }
   el.dataset.needGrow='';
-  el.style.height='auto';
-  var h=el.scrollHeight;
-  el.style.height=(h>min?h:min)+'px';
+  var h = Math.max(mirrorHeight(el), min);
+  if(Math.abs(h - el.offsetHeight) > 1) el.style.height = h + 'px';
 }
 
 /* ---------- 图片 ---------- */
@@ -1162,7 +1205,7 @@ function bindEvents(){
   contentEl.addEventListener('input', function(){
     if(!state.current) return;
     state.current.content=contentEl.value;
-    updateWordCount(); autoGrow(contentEl); markDirty();
+    updateWordCount(); autoGrow(contentEl, false); followCaret(contentEl); markDirty();
   });
   contentEl.addEventListener('keydown', function(ev){
     if((ev.ctrlKey||ev.metaKey) && (ev.key==='b'||ev.key==='B')){ ev.preventDefault(); toggleBold(); }
